@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import os
 import re
 import json
@@ -7,8 +6,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from collections import defaultdict
 
-import mysql.connector
-from mysql.connector import errorcode
+import psycopg2
+from psycopg2 import Error as Psycopg2Error
 from flask import Flask, render_template_string, request, jsonify, session, redirect, url_for, flash
 from flask_bcrypt import Bcrypt
 from flask_cors import CORS
@@ -21,11 +20,64 @@ load_dotenv()
 
 class Config:
     SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "kora-ai-sales-dev-key-change-in-production")
-    MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
-    MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
-    MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "kora_ai_sales")
-    MYSQL_USER = os.getenv("MYSQL_USER", "root")
-    MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
+    POSTGRES_HOST = os.getenv("POSTGRES_HOST", "ep-snowy-darkness-bd09kjkq-pooler.c-8.us-east-2.aws.neon.tech")
+    POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
+    POSTGRES_DATABASE = os.getenv("POSTGRES_DATABASE", "neondb")
+    POSTGRES_USER = os.getenv("POSTGRES_USER", "neondb_owner")
+    POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
+    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+    OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    SMTP_HOST = os.getenv("SMTP_HOST", "")
+    SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USERNAME = os.getenv("SMTP_USERNAME", "")
+    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "sales@korasystems.com")
+    SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "Kora Systems Sales")
+    WHATSAPP_API_URL = os.getenv("WHATSAPP_API_URL", "")
+    WHATSAPP_API_TOKEN = os.getenv("WHATSAPP_API_TOKEN", "")
+    N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")
+    N8N_WEBHOOK_SECRET = os.getenv("N8N_WEBHOOK_SECRET", "")
+    APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:5000")
+    DEBUG = os.getenv("FLASK_DEBUG", "False").lower() == "true"
+
+BASE_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Kora AI Sales</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css"><style>:root{--primary:#2c3e50;--accent:#3498db;--success:#27ae60;--danger:#e74c3c;--text-primary:#2c3e50;--text-secondary:#6c757d}.sidebar{min-height:100vh;background:var(--primary);color:white;position:fixed;left:0;top:0;bottom:0;width:260px}.main-content{margin-left:260px;padding:20px}.card{margin-bottom:15px}</style></head><body><div class="sidebar"><div class="brand"><h1>Kora AI Sales</h1><p>AI-Powered Client Acquisition</p></div><nav><a href="#" data-section="overview" class="active"><i class="bi bi-speedometer2"></i> Overview</a><a href="#" data-section="discover"><i class="bi bi-search"></i> Discover</a><a href="#" data-section="leads"><i class="bi bi-grid"></i> Leads</a></nav></div><div class="main-content"><div id="sectionContent"><p>Section loading...</p></div></div><script>document.addEventListener("DOMContentLoaded",function(){const content=document.getElementById("sectionContent");fetch("/api/section?section=overview").then(r=>r.json()).then(d=>{content.innerHTML=d.html||""});});</script></body></html>'
+#!/usr/bin/env python3
+import os
+import re
+import json
+import hashlib
+from datetime import datetime, timedelta
+from decimal import Decimal
+from collections import defaultdict
+#!/usr/bin/env python3
+import os
+import re
+import json
+import hashlib
+from datetime import datetime, timedelta
+from decimal import Decimal
+from collections import defaultdict
+
+import psycopg2
+from psycopg2 import Error as Psycopg2Error
+from flask import Flask, render_template_string, request, jsonify, session, redirect, url_for, flash
+from flask_bcrypt import Bcrypt
+from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from openai import OpenAI
+from dotenv import load_dotenv
+
+load_dotenv()
+
+class Config:
+    SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "kora-ai-sales-dev-key-change-in-production")
+    # PostgreSQL Configuration
+    POSTGRES_HOST = os.getenv("POSTGRES_HOST", "ep-snowy-darkness-bd09kjkq-pooler.c-8.us-east-2.aws.neon.tech")
+    POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
+    POSTGRES_DATABASE = os.getenv("POSTGRES_DATABASE", "neondb")
+    POSTGRES_USER = os.getenv("POSTGRES_USER", "neondb_owner")
+    POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     SMTP_HOST = os.getenv("SMTP_HOST", "")
@@ -63,16 +115,17 @@ else:
     openai_client = None
 def get_db_connection():
     try:
-        conn = mysql.connector.connect(
-            host=config.MYSQL_HOST,
-            port=config.MYSQL_PORT,
-            database=config.MYSQL_DATABASE,
-            user=config.MYSQL_USER,
-            password=config.MYSQL_PASSWORD,
-            charset="utf8mb4",
+        conn = psycopg2.connect(
+            host=config.POSTGRES_HOST,
+            port=config.POSTGRES_PORT,
+            dbname=config.POSTGRES_DATABASE,
+            user=config.POSTGRES_USER,
+            password=config.POSTGRES_PASSWORD,
+            sslmode="require",
+            connect_timeout=10,
         )
         return conn
-    except mysql.connector.Error as err:
+    except Psycopg2Error as err:
         print(f"Database connection error: {err}")
         return None
 
@@ -173,6 +226,12 @@ def parse_research_result(result_text):
             data["confidence_score"] = min(int(score_match.group(1)), 100)
     return data
 
+def hash_password(password):
+    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+def verify_password(password, hashed):
+    return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
+
 def score_lead(lead_data, product_config=None):
     """Score a lead based on various factors. Returns score 0-100 and classification."""
     score = 0
@@ -213,8 +272,6 @@ def score_lead(lead_data, product_config=None):
     complexity_score = 0
     found_keywords = []
     for kw in complexity_keywords:
-def hash_password(password):
-    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
 def verify_password(password, hashed):
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
@@ -231,13 +288,76 @@ def log_activity(user_id, action, target_type=None, target_id=None, details=None
         )
         conn.commit()
         cursor.close()
-    except mysql.connector.Error as err:
+    except Psycopg2Error as err:
         print(f"Activity log error: {err}")
     finally:
         conn.close()
 def init_database():
-try:
-cursor.execute("""
+    conn = get_db_connection()
+    if not conn:
+        return False
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""CREATE TABLE IF NOT EXISTS users (
+            id SERIAL PRIMARY KEY,
+            username VARCHAR(120) NOT NULL UNIQUE,
+            email VARCHAR(180) NOT NULL UNIQUE,
+            password_hash VARCHAR(255) NOT NULL,
+            role VARCHAR(20) DEFAULT 'viewer',
+            is_active BOOLEAN DEFAULT TRUE,
+            last_login TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )""")
+cursor.execute("""CREATE TABLE IF NOT EXISTS products (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(120) NOT NULL,
+            description TEXT,
+            category VARCHAR(50) NOT NULL,
+            price DECIMAL(10, 2),
+            is_active BOOLEAN DEFAULT TRUE,
+            config_json JSON DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )""")
+cursor.execute("""CREATE TABLE IF NOT EXISTS lead_research (
+            id SERIAL PRIMARY KEY,
+            lead_id INT NOT NULL,
+            research_text TEXT,
+            research_data JSON,
+            confidence_score DECIMAL(5, 2) DEFAULT 0,
+            recommended_product VARCHAR(50) DEFAULT 'Both',
+            research_timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE,
+            INDEX idx_lead_id (lead_id)
+cursor.execute("""CREATE TABLE IF NOT EXISTS campaigns (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            product VARCHAR(50) NOT NULL,
+            target_countries TEXT,
+            target_categories TEXT,
+            lead_score_threshold DECIMAL(5, 2) DEFAULT 50,
+            status VARCHAR(20) DEFAULT 'draft',
+            message_template TEXT,
+            total_leads INT DEFAULT 0,
+cursor.execute("""CREATE TABLE IF NOT EXISTS lead_research (
+            id SERIAL PRIMARY KEY,
+            lead_id INT NOT NULL,
+            research_text TEXT,
+            research_data JSON,
+            confidence_score DECIMAL(5, 2) DEFAULT 0,
+            recommended_product VARCHAR(50) DEFAULT 'Both',
+            research_timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE,
+            INDEX idx_lead_id (lead_id)
+        )""")
+            sent_count INT DEFAULT 0,
+            approved_count INT DEFAULT 0,
+            converted_count INT DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )""")
+        )""")
 (cursor.execute("""
 cursor.execute("""
 cursor.execute("""
@@ -297,7 +417,7 @@ def index():
         cursor.execute("SELECT COUNT(*) as converted FROM leads WHERE status = 'converted'")
         converted_customers = cursor.fetchone()['converted']
         cursor.close()
-    except mysql.connector.Error as err:
+    except Psycopg2Error as err:
         print(f"Stats query error: {err}")
         total_leads = qualified_leads = high_priority = pending_approvals = approved_messages = \
             messages_sent = incoming_replies = interested_prospects = demo_requests = converted_customers = 0
@@ -343,7 +463,7 @@ def login():
                 return redirect(url_for('index'))
             else:
                 flash('Invalid username or password', 'danger')
-        except mysql.connector.Error as err:
+        except Psycopg2Error as err:
             flash(f'Login error: {err}', 'danger')
         finally:
             conn.close()
@@ -376,7 +496,7 @@ def logout():
 conn.commit()
 cursor.close()
 return True
-except mysql.connector.Error as err:
+except Psycopg2Error as err:
         print(f"Database initialization error: {err}")
         conn.rollback()
         return False
@@ -617,3 +737,46 @@ app.run(host='0.0.0.0', port=8000, debug=config.DEBUG)
     if not conn:
         return False
 ﻿
+
+config = Config()
+
+app = Flask(__name__)
+app.config.from_object(config)
+
+bcrypt = Bcrypt(app)
+CORS(app, supports_credentials=True)
+
+limiter = Limiter(
+    app=app,
+    key_func=get_remote_address,
+    default_limits=["200 per day", "50 per hour"]
+)
+limiter.init_app(app)
+
+if config.OPENAI_API_KEY:
+    openai_client = OpenAI(api_key=config.OPENAI_API_KEY)
+else:
+    openai_client = None
+
+def get_db_connection():
+    try:
+        conn = psycopg2.connect(
+            host=config.POSTGRES_HOST,
+            port=config.POSTGRES_PORT,
+            dbname=config.POSTGRES_DATABASE,
+            user=config.POSTGRES_USER,
+            password=config.POSTGRES_PASSWORD,
+            sslmode="require",
+            connect_timeout=10,
+        )
+        return conn
+    except Psycopg2Error as err:
+        print(f"Database connection error: {err}")
+        return None
+import os
+import re
+import json
+import hashlib
+from datetime import datetime, timedelta
+from decimal import Decimal
+from collections import defaultdict

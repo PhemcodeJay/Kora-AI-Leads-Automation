@@ -45,11 +45,12 @@ If a feature requires an external API credential, implement the integration and 
 
 Create a `.env.example` containing:
 - FLASK_SECRET_KEY=
-- MYSQL_HOST=localhost
-- MYSQL_PORT=3306
-- MYSQL_DATABASE=kora_ai_sales
-- MYSQL_USER=root
-- MYSQL_PASSWORD=
+- DATABASE_URL=postgresql://neondb_owner:npg_IuEml89jvicG@ep-snowy-darkness-bd09kjkq-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+- POSTGRES_HOST=ep-snowy-darkness-bd09kjkq-pooler.c-8.us-east-2.aws.neon.tech
+- POSTGRES_PORT=5432
+- POSTGRES_DATABASE=neondb
+- POSTGRES_USER=neondb_owner
+- POSTGRES_PASSWORD=
 - OPENAI_API_KEY=
 - OPENAI_MODEL=
 - SMTP_HOST=
@@ -171,7 +172,7 @@ Dashboard sections:
 13. Settings
 
 Use real database values. Do not display fabricated metrics.
-## MySQL Database
+## PostgreSQL Database
 
 Automatically initialize the following tables if they do not exist:
 - users
@@ -190,14 +191,14 @@ Automatically initialize the following tables if they do not exist:
 - settings
 
 Use:
-- Primary keys
+- Primary keys (SERIAL/IDENTITY)
 - Foreign keys
 - Appropriate indexes
 - Created and updated timestamps
-- Parameterized SQL queries
-- Secure password hashing
+- Parameterized SQL queries (via psycopg2)
+- Secure password hashing (bcrypt)
 
-Use environment variables for database credentials.
+Use environment variables for database credentials (DATABASE_URL, POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DATABASE, POSTGRES_USER, POSTGRES_PASSWORD).
 Do not hardcode passwords or API keys.
 ## Follow-Up Management
 
@@ -342,7 +343,7 @@ The AI should:
 8. Assign a confidence score
 9. Save qualified prospects into MySQL
 
-If no authorized search provider is configured, show a clear configuration warning instead of generating fake leads.
+If no authorized search provider is configured, show a clear configuration warning instead of generating fake leads. Qualified leads are saved to the PostgreSQL database.
 ## Target Market
 
 Start with African businesses, especially:
