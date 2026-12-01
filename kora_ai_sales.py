@@ -26,6 +26,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from openai import OpenAI
 from dotenv import load_dotenv
+import googlemaps
 
 load_dotenv()
 
@@ -144,6 +145,30 @@ limiter = Limiter(
 limiter.init_app(app)
 
 openai_client = OpenAI(api_key=config.OPENAI_API_KEY) if config.OPENAI_API_KEY else None
+
+# ---------------------------------------------------------------------------
+# Google Maps client
+# ---------------------------------------------------------------------------
+gmaps_client = None
+google_maps_key = config.GOOGLE_MAPS_API_KEY or os.getenv("GOOGLE_MAPS_API_KEY")
+if google_maps_key:
+    try:
+        gmaps_client = googlemaps.Client(key=google_maps_key)
+    except Exception as e:
+        print(f"Google Maps client initialization error: {e}")
+        gmaps_client = None
+
+# ---------------------------------------------------------------------------
+# Serper.dev web search client
+# ---------------------------------------------------------------------------
+serp_client = None
+serper_key = config.SERPER_API_KEY or os.getenv("SERPER_API_KEY")
+if serper_key:
+    try:
+        serp_client = serpapi.GoogleSearch(serper_key)
+    except Exception as e:
+        print(f"SerpAI client initialization error: {e}")
+        serp_client = None
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +296,230 @@ def parse_research_result(result_text):
             data["confidence_score"] = min(int(score_match.group(1)), 100)
     return data
 
+
+# ---------------------------------------------------------------------------
+# Google Maps lead discovery
+# ---------------------------------------------------------------------------
+def search_google_maps_places(business_query, target_country=None, target_city=None, radius_meters=5000):
+    """Search for businesses using Google Maps Places API.
+    
+    Args:
+        business_query: Search query (e.g., "supermarkets", "grocery stores")
+        target_country: Optional country to focus on
+        target_city: Optional city to focus on
+        radius_meters: Search radius in meters (default 5km)
+    
+    Returns:
+        List of place results from Google Maps
+    """
+    if not gmaps_client:
+        print("Google Maps client not available - missing API key")
+        return []
+    
+    try:
+        # Build location query
+        location_query = ""
+        if target_city and target_country:
+            location_query = f"{target_city}, {target_country}"
+        elif target_city:
+            location_query = target_city
+        elif target_country:
+            location_query = target_country
+        
+        # Build the full search query
+        search_query = f"{business_query} {location_query}".strip()
+        
+        # Use text search to find places
+        places_result = gmaps_client.places(text_search=search_query, radius=radius_meters)
+        
+        results = []
+        if places_result and "results" in places_result:
+            for place in places_result["results"]:
+                result = {
+                    "name": place.get("name", ""),
+                    "address": place.get("formatted_address", ""),
+                    "latitude": place.get("geometry", {}).get("location", {}).get("lat", ""),
+                    "longitude": place.get("geometry", {}).get("location", {}).get("lng", ""),
+                    "place_id": place.get("place_id", ""),
+                    "types": place.get("types", []),
+                    "rating": place.get("rating", ""),
+                    "user_ratings_total": place.get("user_ratings_total", 0),
+                    "website": "",
+                    "phone": "",
+                }
+                # Try to get website and phone from place details
+                try:
+                    details = gmaps_client.place(place_id=result["place_id"])
+                    if "result" in details:
+                        place_details = details["result"]
+                        result["website"] = place_details.get("website", "")
+                        result["phone"] = place_details.get("international_phone_number", "")
+                except Exception as e:
+                    print(f"Google Maps place details error: {e}")
+                
+                results.append(result)
+        
+        # Handle pagination if there are more results
+        if places_result and "next_page_token" in places_result:
+            import time
+            time.sleep(2)  # Required delay for pagination
+            # Note: In production, you'd loop until no more page tokens
+        
+        return results
+        
+    except Exception as e:
+        print(f"Google Maps search error: {e}")
+        return []
+
+
+def google_maps_to_lead_data(place_result):
+    """Convert a Google Maps place result to lead data format.
+    
+    Args:
+        place_result: Dictionary from search_google_maps_places
+    
+    Returns:
+        Dictionary compatible with lead database format
+    """
+    # Determine business category from types
+    types = place_result.get("types", [])
+    category_map = {
+        "grocery_or_supermarket": "supermarket",
+        "supermarket": "supermarket",
+        "grocery_store": "supermarket",
+        "food": "restaurant",
+        "restaurant": "restaurant",
+        "cafe": "restaurant",
+        "bakery": "restaurant",
+        "pharmacy": "pharmacy",
+        "health": "pharmacy",
+        "store": "retail",
+        "shop": "retail",
+        "convenience_store": "mini-mart",
+        "department_store": "retail",
+    }
+    
+    category = "retail"  # default
+    for t in types:
+        if t in category_map:
+            category = category_map[t]
+            break
+    
+    return {
+        "name": place_result.get("name", ""),
+        "email": "",  # Will be researched later
+        "phone": place_result.get("phone", ""),
+        "website": place_result.get("website", ""),
+        "country": "",  # To be filled if location provided
+        "city": "",     # To be filled if location provided
+        "business_category": category,
+        "business_size": "Micro",  # Default
+        "locations_count": 1,  # Single location from search
+        "source_url": f"https://www.google.com/maps/place?id={place_result.get('place_id', '')}",
+        "source_type": "google_maps",
+        "confidence_score": 50,  # Base confidence for Google Maps source
+        "priority_level": "low",
+        "product_interest": "Both",
+        "status": "new",
+        "ai_research": None,
+        "ai_score_json": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Web search lead discovery
+# ---------------------------------------------------------------------------
+def search_web_places(business_query, target_country=None, target_city=None):
+    """Search for businesses using Serper.dev web search API.
+    
+    Args:
+        business_query: Search query (e.g., "supermarkets in Nairobi")
+        target_country: Optional country to focus on
+        target_city: Optional city to focus on
+    
+    Returns:
+        List of search results from Serper.dev
+    """
+    if not serp_client:
+        print("SerpAI client not available - missing API key")
+        return []
+    
+    try:
+        # Build search query
+        query = f"{business_query}"
+        if target_city and target_country:
+            query += f" {target_city}, {target_country}"
+        elif target_city:
+            query += f" {target_city}"
+        elif target_country:
+            query += f" {target_country}"
+        
+        # Perform the search
+        search_result = serp_client.search(q=query)
+        
+        results = []
+        if "organic_results" in search_result:
+            for result in search_result["organic_results"][:10]:  # Limit to top 10
+                place = {
+                    "name": result.get("title", ""),
+                    "address": result.get("snippet", ""),
+                    "website": result.get("link", ""),
+                    "place_id": "",
+                    "types": [],
+                    "rating": "",
+                    "user_ratings_total": 0,
+                }
+                results.append(place)
+        
+        return results
+        
+    except Exception as e:
+        print(f"SerpAI search error: {e}")
+        return []
+
+
+def web_to_lead_data(search_result):
+    """Convert a Serper web search result to lead data format.
+    
+    Args:
+        search_result: Dictionary from search_web_places
+    
+    Returns:
+        Dictionary compatible with lead database format
+    """
+    # Determine business category from name/website hints
+    name = search_result.get("name", "").lower()
+    website = search_result.get("website", "").lower()
+    
+    category = "retail"  # default
+    if any(kw in name or kw in website for kw in ["supermarket", "grocery", "food store"]):
+        category = "supermarket"
+    elif any(kw in name or kw in website for kw in ["restaurant", "cafe", "bakery"]):
+        category = "restaurant"
+    elif any(kw in name or kw in website for kw in ["pharmacy", "drugstore", "medical"]):
+        category = "pharmacy"
+    elif any(kw in name or kw in website for kw in ["retail", "store", "shop"]):
+        category = "retail"
+    
+    return {
+        "name": search_result.get("name", ""),
+        "email": "",  # Will be researched later via OpenAI
+        "phone": "",  # Will be researched later
+        "website": search_result.get("website", ""),
+        "country": "",  # To be filled if location provided
+        "city": "",     # To be filled if location provided
+        "business_category": category,
+        "business_size": "Micro",  # Default
+        "locations_count": 1,
+        "source_url": search_result.get("website", ""),
+        "source_type": "web_search",
+        "confidence_score": 30,  # Lower confidence for web search source
+        "priority_level": "low",
+        "product_interest": "Both",
+        "status": "new",
+        "ai_research": None,
+        "ai_score_json": None,
+}
 
 # ---------------------------------------------------------------------------
 # Auth helpers
@@ -737,11 +986,380 @@ def api_section():
     section = request.args.get("section", "overview")
     if section == "overview":
         return jsonify({"html": "<p class='text-muted'>Overview loaded via /api/section. Navigate with the sidebar.</p>"})
+if section == "discover":
+        return jsonify({"html": "<p>Use <b>web search</b> to find businesses that need Kora AI sales solutions. Serper.dev searches Google Search for real business information. No Google Maps API key required.</p>"})
     if section == "discover":
-        return jsonify({"html": "<p>Run AI research from the Discover module.</p>"})
+        return jsonify({"html": "<p>Run AI research or Google Maps search from the Discover module.</p>"})
+    if section == "google_maps_discover":
+        query = request.args.get("query", "")
+if section == "google_maps_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        # Google Maps is optional - web search is the primary method
+        if not gmaps_client:
+            return jsonify({"html": "<p>Google Maps API key not configured. <a href='/discover'>Use web search instead</a> to find businesses via Serper.dev.</p>"})
+        leads = search_google_maps_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Google Maps</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. <a href='/discover'>Use web search instead</a> to find businesses via Serper.dev.</p>"
+        return jsonify({"html": html})
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_google_maps_places(query, country, city)
+        html = ""
+    if section == "google_maps_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_google_maps_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Google Maps</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Google Maps API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "web_search_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_web_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Web Search</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Serper API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "leads":
+    if section == "google_maps_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_google_maps_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Google Maps</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Google Maps API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "web_search_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_web_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Web Search</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Serper API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "leads":
+    if section == "google_maps_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_google_maps_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Google Maps</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Google Maps API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "web_search_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_web_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Web Search</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Serper API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "leads":
+        if leads:
+    if section == "web_search_import":
+        data = request.get_json()
+        if not data or not data.get("query"):
+            return jsonify({"success": False, "error": "Search query is required"}), 400
+        
+        if not serp_client:
+            return jsonify({"success": False, "error": "SerpAI client not configured - missing SERPER_API_KEY"}), 400
+        
+        # Search web places
+        query = data.get("query", "")
+        target_country = data.get("country", "")
+        target_city = data.get("city", "")
+        radius = data.get("radius_meters", 5000)
+        
+        leads_data = search_web_places(query, target_country, target_city)
+        
+        if not leads_data:
+            return jsonify({"success": False, "error": "No leads found from web search"}), 404
+        
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+        
+        try:
+            with get_dict_cursor(conn) as cur:
+                imported = 0
+                skipped = 0
+                for place in leads_data:
+                    # Convert to lead data format
+                    lead_data = web_to_lead_data(place)
+                    
+                    # Check if lead already exists (by name and source_url)
+                    cur.execute(
+                        "SELECT id FROM leads WHERE name = %s AND source_url = %s",
+                        (lead_data["name"], lead_data["source_url"])
+                    )
+                    existing = cur.fetchone()
+                    
+                    if existing:
+                        skipped += 1
+                        continue
+                    
+                    # Insert the lead
+                    cur.execute(
+                        """INSERT INTO leads 
+                           (name, email, phone, website, country, city, business_category, 
+                            business_size, locations_count, source_url, source_type, confidence_score, 
+                            priority_level, product_interest, status, ai_research, ai_score_json)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (
+                            lead_data["name"],
+                            lead_data["email"],
+                            lead_data["phone"],
+                            lead_data["website"],
+                            lead_data["country"],
+                            lead_data["city"],
+                            lead_data["business_category"],
+                            lead_data["business_size"],
+                            lead_data["locations_count"],
+                            lead_data["source_url"],
+                            lead_data["source_type"],
+                            lead_data["confidence_score"],
+                            lead_data["priority_level"],
+                            lead_data["product_interest"],
+                            lead_data["status"],
+                            json.dumps(lead_data["ai_research"]) if lead_data["ai_research"] else None,
+                            json.dumps(lead_data["ai_score_json"]) if lead_data["ai_score_json"] else None,
+                        )
+                    )
+                    imported += 1
+            
+            conn.commit()
+        
+        except Psycopg2Error as err:
+            conn.rollback()
+            print(f"Web search lead import error: {err}")
+            return jsonify({"success": False, "error": str(err)}), 500
+        finally:
+            conn.close()
+        
+        return jsonify({
+            "success": True, 
+            "imported": imported, 
+            "skipped": skipped, 
+            "total_found": len(leads_data),
+            "message": f"Imported {imported} new leads, skipped {skipped} duplicates"
+        })
+    
+    if section == "leads":
+    if section == "web_search_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_web_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Web Search</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Serper API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "leads":
+    if section == "web_search_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_web_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Web Search</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Serper API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "leads":
+            html = f"<h4>Found {len(leads)} leads via Google Maps</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Google Maps API key and search query.</p>"
+        return jsonify({"html": html})
     if section == "leads":
         return jsonify({"html": "<p>Leads list would appear here.</p>"})
     return jsonify({"html": ""})
+
+@app.route("/api/leads/import-from-google-maps", methods=["POST"])
+def api_import_google_maps_leads():
+    """Import leads from Google Maps search results."""
+    if not gmaps_client:
+        return jsonify({"success": False, "error": "Google Maps client not configured - missing API key"}), 400
+    
+    data = request.get_json()
+    if not data:
+        return jsonify({"success": False, "error": "No data provided"}), 400
+    
+    query = data.get("query", "")
+    target_country = data.get("country", "")
+    target_city = data.get("city", "")
+    radius = data.get("radius_meters", 5000)
+    
+    if not query:
+        return jsonify({"success": False, "error": "Search query is required"}), 400
+    
+    # Search Google Maps
+    leads_data = search_google_maps_places(query, target_country, target_city, radius)
+    
+    if not leads_data:
+        return jsonify({"success": False, "error": "No leads found from Google Maps search"}), 404
+    
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"success": False, "error": "Database connection failed"}), 500
+    
+    try:
+        with get_dict_cursor(conn) as cur:
+            imported = 0
+            skipped = 0
+            for place in leads_data:
+                # Convert to lead data format
+                lead_data = google_maps_to_lead_data(place)
+                
+                # Check if lead already exists (by name and source_url)
+                cur.execute(
+                    "SELECT id FROM leads WHERE name = %s AND source_url = %s",
+                    (lead_data["name"], lead_data["source_url"])
+                )
+                existing = cur.fetchone()
+                
+                if existing:
+                    skipped += 1
+                    continue
+                
+                # Insert the lead
+                cur.execute(
+                    """INSERT INTO leads 
+                       (name, email, phone, website, country, city, business_category, 
+                        business_size, locations_count, source_url, source_type, confidence_score, 
+    if section == "web_search_discover":
+        query = request.args.get("query", "")
+        country = request.args.get("country", "")
+        city = request.args.get("city", "")
+        leads = search_web_places(query, country, city)
+        html = ""
+        if leads:
+            html = f"<h4>Found {len(leads)} leads via Web Search</h4><ul>"
+            for lead in leads[:10]:  # Show top 10
+                html += f"<li>{lead.get('name', 'Unknown')} - {lead.get('address', '')}</li>"
+            html += "</ul>"
+            if len(leads) > 10:
+                html += f"<p>... and {len(leads) - 10} more results</p>"
+        else:
+            html = "<p>No results found. Please check your Serper API key and search query.</p>"
+        return jsonify({"html": html})
+    if section == "leads":
+                        priority_level, product_interest, status, ai_research, ai_score_json)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (
+                        lead_data["name"],
+                        lead_data["email"],
+                        lead_data["phone"],
+                        lead_data["website"],
+                        lead_data["country"],
+                        lead_data["city"],
+                        lead_data["business_category"],
+                        lead_data["business_size"],
+                        lead_data["locations_count"],
+                        lead_data["source_url"],
+                        lead_data["source_type"],
+                        lead_data["confidence_score"],
+                        lead_data["priority_level"],
+                        lead_data["product_interest"],
+                        lead_data["status"],
+                        json.dumps(lead_data["ai_research"]) if lead_data["ai_research"] else None,
+                        json.dumps(lead_data["ai_score_json"]) if lead_data["ai_score_json"] else None,
+                    )
+                )
+                imported += 1
+            
+            conn.commit()
+        
+        return jsonify({
+            "success": True, 
+            "imported": imported, 
+            "skipped": skipped, 
+            "total_found": len(leads_data),
+            "message": f"Imported {imported} new leads, skipped {skipped} duplicates"
+        })
+        
+    except Psycopg2Error as err:
+        conn.rollback()
+        print(f"Google Maps lead import error: {err}")
+        return jsonify({"success": False, "error": str(err)}), 500
+    finally:
+        conn.close()
 
 
 @app.route("/login", methods=["GET", "POST"])
