@@ -94,12 +94,23 @@ BASE_HTML = """<!DOCTYPE html>
       <h1 style="font-size:1.4rem">Kora AI Sales</h1>
       <p style="font-size:.8rem;opacity:.7">AI-Powered Client Acquisition</p>
     </div>
+    <div class="search-wrapper">
+      <input type="text" id="sidebarSearch" class="form-control form-control-sm" placeholder="Search leads..." disabled>
+    </div>
     <nav>
-      <a href="#" data-section="overview" class="active"><i class="bi bi-speedometer2"></i> Overview</a>
-      <a href="#" data-section="discover"><i class="bi bi-search"></i> Discover</a>
-      <a href="#" data-section="leads"><i class="bi bi-grid"></i> Leads</a>
+      <a href="#" data-section="overview" class="active" title="Overview">
+        <i class="bi bi-speedometer2"></i> Overview</a>
+      <a href="#" data-section="discover" title="Discover Leads">
+        <i class="bi bi-search"></i> Discover</a>
+      <a href="#" data-section="leads" title="Leads Management">
+        <i class="bi bi-grid"></i> Leads</a>
+      <a href="#" data-section="campaigns" title="Campaigns">
+        <i class="bi bi-bullseye"></i> Campaigns</a>
+      <a href="#" data-section="messages" title="Messages">
+        <i class="bi bi-chat-dots"></i> Messages</a>
     </nav>
   </div>
+</div>
   <div class="main-content">
     <div class="d-flex justify-content-between align-items-center mb-3">
       <h2>Dashboard</h2>
@@ -110,16 +121,80 @@ BASE_HTML = """<!DOCTYPE html>
   <script>
     document.addEventListener("DOMContentLoaded", function () {
       const content = document.getElementById("sectionContent");
-      document.querySelectorAll(".sidebar a[data-section]").forEach(a => {
+      const sidebarLinks = document.querySelectorAll(".sidebar a[data-section]");
+      const searchInput = document.getElementById("sidebarSearch");
+      const toastContainer = document.getElementById("toastContainer");
+      
+      // Toast notification function
+      function showToast(message, type = "info") {
+        const toast = document.createElement("div");
+        toast.className = `toast align-items-center text-bg-${type} border-0`;
+        toast.setAttribute("role", "alert");
+        toast.setAttribute("aria-live", "polite");
+        toast.innerHTML = `
+          <div class="d-flex">
+            <div class="toast-body">${message}</div>
+            <button type="button" class="btn-close btn-close-white me-2 m-0" data-bs-dismiss="toast" aria-label="Close"></button>
+          </div>
+        `;
+        toastContainer.appendChild(toast);
+        const bsToast = new bootstrap.Toast(toast);
+        bsToast.show();
+        // Remove toast after hiding
+        toast.addEventListener("hidden.bs.toast", () => toast.remove());
+      }
+      
+      // Sidebar section loader
+      sidebarLinks.forEach(a => {
         a.addEventListener("click", function (e) {
           e.preventDefault();
+          // Update active state
+          sidebarLinks.forEach(l => l.classList.remove("active"));
+          this.classList.add("active");
           const section = this.dataset.section;
           fetch("/api/section?section=" + section)
             .then(r => r.json())
-            .then(d => { content.innerHTML = d.html || ""; })
-            .catch(err => { content.innerHTML = "<p class='text-danger'>Error: " + err + "</p>"; });
+            .then(d => {
+              content.innerHTML = d.html || "<p class='text-muted'>No content loaded.</p>";
+              // Re-enable search after section loads
+              searchInput.disabled = section !== "leads";
+              if (section === "leads") {
+                searchInput.disabled = false;
+                searchInput.placeholder = "Search leads by name...";
+              } else {
+                searchInput.disabled = true;
+                searchInput.placeholder = "Search leads...";
+                searchInput.value = "";
+              }
+            })
+            .catch(err => {
+              content.innerHTML = "<p class='text-danger'>Error: " + err + "</p>";
+              showToast("Failed to load section: " + err.message, "danger");
+            });
         });
       });
+      
+      // Sidebar search functionality (for leads section)
+      if (searchInput) {
+        searchInput.addEventListener("input", function (e) {
+          const query = e.target.value.trim();
+          if (!query || query.length < 2) return;
+          // Get selected filters from a hidden state or default
+          const section = document.querySelector(".sidebar a.active");
+          if (section && section.dataset.section === "leads") {
+            // In a full implementation, you'd have filter dropdowns
+            // For now, just search by name/website
+            fetch("/api/leads?search=" + encodeURIComponent(query))
+              .then(r => r.json())
+              .then(d => {
+                content.innerHTML = d.html || "<p>No leads found.</p>";
+              })
+              .catch(err => {
+                content.innerHTML = "<p class='text-danger'>Search error.</p>";
+              });
+          }
+        });
+      }
     });
   </script>
 </body>
@@ -1249,6 +1324,47 @@ if section == "google_maps_discover":
         return jsonify({"html": html})
     if section == "leads":
         return jsonify({"html": "<p>Leads list would appear here.</p>"})
+    if section == "campaigns":
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"html": "<p class='text-danger'>Database connection failed</p>"})
+        try:
+            with get_dict_cursor(conn) as cur:
+                cur.execute("SELECT * FROM campaigns ORDER BY created_at DESC LIMIT 5")
+                campaigns = cur.fetchall()
+                if campaigns:
+                    html = "<h5>Recent Campaigns</h5><ul class='mb-0'>"
+                    for c in campaigns:
+                        html += f"<li><strong>{c['name']}</strong> - {c['product']} - {c['status']} ({c['total_leads']} leads)</li>"
+                    html += "</ul>"
+                else:
+                    html = "<p>No campaigns found.</p>"
+                return jsonify({"html": html})
+        except Psycopg2Error as err:
+            return jsonify({"html": "<p class='text-danger'>Error: " + str(err) + "</p>"})
+        finally:
+            conn.close()
+    if section == "messages":
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"html": "<p class='text-danger'>Database connection failed</p>"})
+        try:
+            with get_dict_cursor(conn) as cur:
+                cur.execute("SELECT * FROM messages ORDER BY created_at DESC LIMIT 5")
+                messages = cur.fetchall()
+                if messages:
+                    html = "<h5>Recent Messages</h5><ul class='mb-0'>"
+                    for m in messages:
+                        lead_name = m.get('lead', {}).get('name', 'Unknown') if m.get('lead') else 'Unknown'
+                        html += f"<li><strong>{m['title']}</strong> to {lead_name} - {m['status']}</li>"
+                    html += "</ul>"
+                else:
+                    html = "<p>No messages found.</p>"
+                return jsonify({"html": html})
+        except Psycopg2Error as err:
+            return jsonify({"html": "<p class='text-danger'>Error: " + str(err) + "</p>"})
+        finally:
+            conn.close()
     return jsonify({"html": ""})
 
 @app.route("/api/leads/import-from-google-maps", methods=["POST"])
