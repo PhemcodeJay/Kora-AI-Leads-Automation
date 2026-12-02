@@ -58,8 +58,10 @@ except Exception as exc:
 
 try:
     if config.SERPER_API_KEY:
-        from serpapi import GoogleSearch
-        serp_client = GoogleSearch
+        from importlib import import_module
+
+        serpapi = import_module("serpapi")
+        serp_client = getattr(serpapi, "GoogleSearch")
 except Exception as exc:
     print(f"Serper initialization error: {exc}")
 
