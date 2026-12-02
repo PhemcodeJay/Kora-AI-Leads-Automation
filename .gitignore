@@ -1,2 +1,4 @@
 .env
 run.log
+_pycache_/
+__pycache__/kora_ai_sales.cpython-313.pyc

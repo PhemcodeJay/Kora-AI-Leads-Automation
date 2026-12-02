@@ -9,3 +9,4 @@ requests>=2.31.0
 email-validator>=2.0.0
 # Web search API (Serper.dev for lead discovery) - PRIMARY search method
 serpapi>=2.8.0
+googlemaps>=4.10.0

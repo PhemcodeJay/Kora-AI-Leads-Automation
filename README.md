@@ -45,8 +45,8 @@ If a feature requires an external API credential, implement the integration and 
 
 Create a `.env.example` containing:
 - FLASK_SECRET_KEY=
-- DATABASE_URL=postgresql://neondb_owner:npg_IuEml89jvicG@ep-snowy-darkness-bd09kjkq-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
-- POSTGRES_HOST=ep-snowy-darkness-bd09kjkq-pooler.c-8.us-east-2.aws.neon.tech
+- DATABASE_URL=postgresql://<user>:<password>@<host>/<database>?sslmode=require
+- POSTGRES_HOST=<host>
 - POSTGRES_PORT=5432
 - POSTGRES_DATABASE=neondb
 - POSTGRES_USER=neondb_owner
