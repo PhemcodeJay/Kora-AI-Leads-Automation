@@ -101,6 +101,7 @@ def web_to_lead_data(search_result):
         "ai_research": None,
         "ai_score_json": None,
     }
+'''
 
 
 # Insert the new functions after google_maps_to_lead_data
